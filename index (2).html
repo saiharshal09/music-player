@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Music Player</title>
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#121212;color:#eee}
+  main{max-width:720px;margin:auto;padding:16px}
+  h1{color:#1db954}
+  form{display:flex;gap:8px}
+  input{flex:1;min-width:0;padding:12px;border-radius:24px;border:0;background:#2a2a2a;color:#fff}
+  button{padding:10px 16px;border:0;border-radius:24px;background:#2a2a2a;color:#fff;cursor:pointer}
+  .main{background:#1db954;color:#000;font-weight:600}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+  #screen{aspect-ratio:16/9;min-height:200px;background:#000}
+  #screen iframe{width:100%;height:100%}
+  li{display:flex;gap:10px;align-items:center;padding:8px;border-radius:8px;cursor:pointer}
+  li:hover,li.on{background:#222}
+  li img{width:64px;border-radius:4px}
+  li span{flex:1}
+  ul{list-style:none;padding:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>My Music Player</h1>
+  <form id="form">
+    <input id="q" placeholder="Search a song, singer or movie">
+    <button class="main">Search</button>
+  </form>
+  <div class="row" id="eras"></div>
+  <div id="screen"><div id="player"></div></div>
+  <div class="row">
+    <button id="prev">Previous</button>
+    <button id="toggle" class="main">Play / Pause</button>
+    <button id="next">Next</button>
+    <button id="liked">Liked songs</button>
+  </div>
+  <p id="msg">Search for a song to begin.</p>
+  <ul id="list"></ul>
+</main>
+
+<script>
+// Paste your YouTube Data API v3 key between the quotes
+const API_KEY = "PASTE_YOUR_KEY_HERE";
+
+const $ = id => document.getElementById(id);
+let player, ready = false, shown = [], queue = [], current = -1;
+
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+let likes = load("likes", []);
+
+// The player is created on the first click, already holding a real song
+function startPlayer(videoId) {
+  player = new YT.Player("player", {
+    videoId,
+    playerVars: { autoplay: 1, playsinline: 1, origin: location.origin },
+    events: {
+      onReady: e => { ready = true; e.target.loadVideoById(queue[current].id); },
+      onStateChange: e => { if (e.data === YT.PlayerState.ENDED) play(current + 1); },
+      onError: e => $("msg").textContent = "YouTube could not play this song (error " + e.data + "). Try another one."
+    }
+  });
+}
+
+const decode = s => new DOMParser().parseFromString(s, "text/html").documentElement.textContent;
+
+async function search(text) {
+  const cacheKey = "s:" + text.trim().toLowerCase();
+  const hit = load(cacheKey, null);
+  if (hit && Date.now() - hit.time < 86400000) return render(hit.songs);
+
+  $("msg").textContent = "Searching...";
+  const params = new URLSearchParams({
+    part: "snippet", type: "video", videoCategoryId: "10",
+    videoEmbeddable: "true", maxResults: "25", q: text, key: API_KEY
+  });
+  try {
+    const res = await fetch("https://www.googleapis.com/youtube/v3/search?" + params);
+    const data = await res.json();
+    if (!res.ok) throw new Error(decode(data.error.message));
+    const songs = data.items.map(i => ({
+      id: i.id.videoId,
+      title: decode(i.snippet.title),
+      img: i.snippet.thumbnails.default.url
+    }));
+    save(cacheKey, { time: Date.now(), songs });
+    render(songs);
+  } catch (err) {
+    $("msg").textContent = "Search failed: " + err.message;
+  }
+}
+
+function render(songs) {
+  shown = songs;
+  $("msg").textContent = songs.length ? "" : "No songs found.";
+  $("list").replaceChildren(...songs.map((song, n) => {
+    const li = document.createElement("li");
+    const img = document.createElement("img");
+    img.src = song.img; img.alt = "";
+    const title = document.createElement("span");
+    title.textContent = song.title;
+    const heart = document.createElement("button");
+    heart.textContent = likes.some(s => s.id === song.id) ? "♥" : "♡";
+    heart.onclick = e => {
+      e.stopPropagation();
+      const had = likes.some(s => s.id === song.id);
+      likes = had ? likes.filter(s => s.id !== song.id) : [...likes, song];
+      save("likes", likes);
+      heart.textContent = had ? "♡" : "♥";
+    };
+    li.dataset.id = song.id;
+    li.onclick = () => { queue = shown; play(n); };
+    li.append(img, title, heart);
+    return li;
+  }));
+  mark();
+}
+
+function mark() {
+  const id = queue[current]?.id;
+  document.querySelectorAll("li").forEach(li => li.classList.toggle("on", li.dataset.id === id));
+}
+
+function play(n) {
+  if (!queue.length) return;
+  current = (n + queue.length) % queue.length;
+  mark();
+  if (!window.YT || !window.YT.Player) { $("msg").textContent = "YouTube's player did not load. Turn off ad blockers and refresh."; return; }
+  $("msg").textContent = "";
+  $("screen").scrollIntoView({ behavior: "smooth", block: "center" });
+  if (!player) startPlayer(queue[current].id);
+  else if (ready) player.loadVideoById(queue[current].id);
+}
+
+$("form").onsubmit = e => { e.preventDefault(); if ($("q").value.trim()) search($("q").value); };
+$("prev").onclick = () => play(current - 1);
+$("next").onclick = () => play(current + 1);
+$("toggle").onclick = () => {
+  if (!ready || current < 0) return;
+  player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
+};
+$("liked").onclick = () => render(likes);
+
+const eras = { "Late 90s": "1990s late hit songs", "2000s": "2000s hit songs",
+               "2010s": "2010s hit songs", "2020s": "2020s hit songs" };
+for (const [name, text] of Object.entries(eras)) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => search(text);
+  $("eras").append(b);
+}
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
